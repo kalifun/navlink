@@ -1,107 +1,142 @@
 # navlink
 
-Go 语言 **VDA5050 MQTT 接入 SDK**：一个 `Client` 完成主题、强类型入站回调、强类型出站发布。
+[![GitHub tag](https://img.shields.io/github/v/tag/kalifun/navlink)](https://github.com/kalifun/navlink/tags)
+[![Go Report Card](https://goreportcard.com/badge/github.com/kalifun/navlink)](https://goreportcard.com/report/github.com/kalifun/navlink)
+[![GoDoc](https://godoc.org/github.com/kalifun/navlink?status.svg)](https://pkg.go.dev/github.com/kalifun/navlink)
+[![License](https://img.shields.io/github/license/kalifun/navlink)](https://github.com/kalifun/navlink/blob/main/LICENSE)
+[![Last commit](https://img.shields.io/github/last-commit/kalifun/navlink)](https://github.com/kalifun/navlink/commits/main)
 
-报文结构来自 [`vda5050-types-go`](https://github.com/kalifun/vda5050-types-go)，navlink 不另维护一份 schema。
+[English](README.md) | [中文](README.zh.md)
 
-## 安装
+`navlink` is a Go library for speaking VDA5050 over MQTT. One `Client` owns topics, typed inbound callbacks, and typed outbound publishes.
+
+Message structs come from [`vda5050-types-go`](https://github.com/kalifun/vda5050-types-go). This module does not keep a second schema.
+
+It covers:
+
+* **Topics**: one resolver builds and parses `{interface}/{version}/{manufacturer}/{serial}/{channel}`.
+* **Inbound**: `OnState`, `OnConnection`, `OnVisualization`, `OnFactsheet`, and raw `OnTopic`.
+* **Outbound**: `PublishOrder` and `PublishInstantActions`, plus helpers for the official instant actions.
+* **Publish results**: `ClassifyPublish` tells you whether the caller-supplied IDs may be reused.
+
+## Installation
+
+Go 1.25 or later.
 
 ```bash
-go get github.com/kalifun/navlink@v0.9.4
+go get github.com/kalifun/navlink
 ```
 
-需要 Go 1.25+。
-
-## 快速开始
+## Usage Example
 
 ```go
-client, err := navlink.New(navlink.Config{
-    Broker:    "tcp://localhost:1883",
-    ClientID:  "master-control",
-    Interface: "uagv",
-    Version:   "v2",
-})
-if err != nil {
-    log.Fatal(err)
-}
+package main
 
-client.OnState(func(ctx context.Context, env navlink.Envelope, st *state.State) error {
-    fmt.Println(env.AGV.SerialNumber, st.LastNodeId)
-    return nil
-})
+import (
+	"context"
+	"fmt"
+	"log"
 
-if err := client.Start(ctx); err != nil {
-    log.Fatal(err)
+	"github.com/kalifun/vda5050-types-go/state"
+
+	"github.com/kalifun/navlink"
+)
+
+func main() {
+	client, err := navlink.New(navlink.Config{
+		Broker:    "tcp://localhost:1883",
+		ClientID:  "navlink-demo",
+		Interface: "uagv",
+		Version:   "v2",
+	})
+	if err != nil {
+		log.Fatal(err)
+	}
+
+	client.OnState(func(ctx context.Context, env navlink.Envelope, st *state.State) error {
+		fmt.Println(env.AGV.SerialNumber, st.LastNodeId)
+		return nil
+	})
+
+	if err := client.Start(context.Background()); err != nil {
+		log.Fatal(err)
+	}
+	defer client.Stop(context.Background())
 }
-defer client.Stop(ctx)
 ```
 
-可运行示例：
+Runnable examples:
 
 ```bash
 go run ./examples/subscribe-state
-go run ./examples/platform-wiring          # 协议 L1 事件 + 应用自定义事件
-go run ./examples/dispatch-egress-sketch   # ClassifyPublish 三态
+go run ./examples/platform-wiring
+go run ./examples/dispatch-egress-sketch
 ```
 
-## 发布
+## Publishing
 
-`headerId` / `orderUpdateId` / `actionId` 由调用方填写。库只补 version、timestamp 和 topic。
+The caller fills `headerId`, `orderUpdateId`, and `actionId`. The library fills version, timestamp, and topic.
 
 ```go
 res, err := client.AGV(mfr, sn).PublishOrder(ctx, ord)
 switch navlink.ClassifyPublish(err) {
 case navlink.PublishOutcomeAccepted:
-    // MQTT QoS 握手成功（broker 收下），不是「车已接受 order」
-    _ = res.Topic
+	// The broker accepted the publish. The vehicle has not accepted the order.
+	_ = res.Topic
 case navlink.PublishOutcomeNotStarted:
-    // 协议 ID 可以再用
+	// These protocol IDs may be reused.
 case navlink.PublishOutcomeUncertain:
-    // 发送后超时 / 取消：不要复用这组 ID
+	// Sent, then timed out or canceled. Do not reuse these IDs.
 }
 ```
 
-发布前默认做轻量校验（`headerId == 0`、空 `orderId` 等），可用 `Config.OutboundValidation` 调整。
+Obvious mistakes (`headerId == 0`, empty `orderId`, and similar) are rejected before MQTT. Adjust that with `Config.OutboundValidation`.
 
-官方瞬时动作有 helper：`CancelOrder`、`StartPause` / `StopPause`、`InitPosition`、`StateRequest`、`FactsheetRequest`，以及无参的 `StartCharging` / `StopCharging`。厂商自定义 `actionType` 仍走 `PublishInstantActions`。
+Helpers for the official instant actions: `CancelOrder`, `StartPause`, `StopPause`, `InitPosition`, `StateRequest`, `FactsheetRequest`, and parameter-less `StartCharging` / `StopCharging`. Any other `actionType` still goes through `PublishInstantActions`.
 
-可选 `Config.InboundPolicy`（例如 `NewHeaderSequencePolicy()`）在 envelope 上标注 `Accept|Stale|Duplicate`，**默认不丢包**。
+`Config.InboundPolicy` (for example `NewHeaderSequencePolicy()`) marks an envelope `Accept`, `Stale`, or `Duplicate`. Messages are not dropped by default.
 
-`Config.IdentityMapper` 把 `(manufacturer, serial) → robotID` 写到 `Envelope.RobotID`。厂商扩展字段走 `Config.Extensions` → `Envelope.Meta`，见 [extend/README.md](extend/README.md)。
+`Config.IdentityMapper` writes `(manufacturer, serial)` onto `Envelope.RobotID`. Vendor fields go through `Config.Extensions` into `Envelope.Meta`. See [extend/README.md](extend/README.md).
 
-同一套 `Client` 可对接真实 MQTT，或 `testkit` 里的 FakeBroker。
+The same `Client` talks to a real broker or to the `FakeBroker` in `testkit`.
 
-## 入站回调
+API details: [pkg.go.dev/github.com/kalifun/navlink](https://pkg.go.dev/github.com/kalifun/navlink).
 
-`OnState` / `OnConnection` / `OnTopic` 等跑在入站 worker 上（保序、不堵 Paho）。handler **与 SDK 内部**都必须很快返回：禁止 HTTP、`Subscribe` / `Track`、长锁、同步 `Publish` 等 PUBACK。慢活与订阅变更放到平台自己的 goroutine / 队列。
+## Inbound
 
-MQTT 入站投递（语义 B）：按 `(manufacturer, serial)` **分片有序**；`connection` 与自定义 `OnTopic` 各有独立队列，互不饿死车态。同车 connection 风暴在投递前 **合并为最新态**。`OnInboundDrop(topic, reason)`：`InboundDropped` 为真丢（visualization 满队列）；`InboundBackpressured` 为背压（将阻塞等待，未丢）。
+`OnState`, `OnConnection`, `OnVisualization`, `OnFactsheet`, and `OnTopic` run on an inbound worker. State, visualization, and factsheet for one vehicle stay in arrival order. `connection` and custom `OnTopic` filters each have their own queue. A burst of `connection` messages for one vehicle keeps only the latest payload.
 
-车下线后调用 `Client.Release(manufacturer, serial)` 停掉这辆车的入站 worker，并丢掉还排着的 state / visualization / factsheet，以及尚未投递的 connection。不退订。下一包会再开一个 worker。自定义 Transport 没有实现 `InboundReleaser` 时，这个调用什么也不做。
+Handlers must return quickly. Do not do HTTP, `Subscribe`, `Track`, `Release`, long lock holds, or a synchronous `Publish` inside them. Slow work and subscription changes belong in the caller's own goroutine.
 
-`FleetSession` 是可选助手：默认 **不会**因 ONLINE 自动订 state。需要时显式 `Client.Track`，或 opt-in `FleetOptions.AutoTrackFromConnection`（Track 在独立 worker，不堵 typed 入站）。边界说明见 [docs/INBOUND_BOUNDARY.md](docs/INBOUND_BOUNDARY.md)。
+`OnInboundDrop(topic, reason)`:
 
-`Envelope.ReceivedAt` 是报文入队时刻（Paho 回调），`DispatchedAt` 是 worker 开始处理的时刻，`QueueWait()` 是队列等待。不要把 `ReceivedAt` 当成「MQTT 慢」。可选 `Config.SlowInbound` + `OnSlowInbound` 在队列等待或 handler 过长时告警。
+* `InboundDropped`: the message was discarded (the visualization queue was full).
+* `InboundBackpressured`: the queue is full and the sender waits. The message is kept.
 
-## 范围
+Call `Client.Release(manufacturer, serial)` when you no longer want that vehicle's inbound worker. It stops the worker and drops queued state, visualization, factsheet, and a connection update that has not been dispatched. It does not unsubscribe. A later message starts a new worker. Transports that do not implement `InboundReleaser` ignore the call.
 
-navlink 只做 **协议执行**，不做：
+`FleetSession` is optional. It does not subscribe to state just because a vehicle reports ONLINE. Call `Client.Track` when you want that. `FleetOptions.AutoTrackFromConnection` runs Track on a separate worker, off the inbound callbacks.
 
-- `headerId` / `orderUpdateId` / `actionId` 的分配与水位
-- `Uncertain` 之后的 fencing / 换号重发
-- 选车、路径规划、交通管制、何时充电等业务判定
-- **何时订哪辆车的 state**（平台策略；可用显式 `Track`）
-- 默认 Redis / 跨进程 EventBus、多租户网关
-- 规定消费方如何分层
-- 领域事件——需要的话用 `Emit` 自己挂
+`Envelope.ReceivedAt` is when the message was queued. `DispatchedAt` is when the worker started it. `QueueWait()` is the difference. `Config.SlowInbound` and `OnSlowInbound` report a long queue wait or a slow handler. Handlers still run synchronously.
 
-VDA 收发走 `Client` / `AGV`；其它应用 MQTT 走 `Client.Transport()`。
+## Out of scope
 
-更多见 [CHANGELOG.md](CHANGELOG.md)。
+navlink connects and exchanges VDA5050 messages. It does not:
 
-## 开发
+* allocate `headerId`, `orderUpdateId`, or `actionId`
+* choose new IDs after `PublishOutcomeUncertain`
+* pick a vehicle, plan a path, control traffic, or decide when to charge
+* decide which vehicle to subscribe to (call `Track` yourself)
+* ship Redis, a cross-process event bus, or a multi-tenant gateway
+* tell you how to structure the rest of your program
 
-本仓库用 **direnv + Nix**（`.envrc` → `github:kalifun/devshells#go-1_25`）：
+VDA traffic uses `Client` and `AGV`. Other MQTT traffic uses `Client.Transport()`.
+
+History: [CHANGELOG.md](CHANGELOG.md).
+
+## Development
+
+This repo uses direnv and Nix (`.envrc` selects `github:kalifun/devshells#go-1_25`):
 
 ```bash
 direnv allow
@@ -109,14 +144,18 @@ make test
 make check   # generr + fmt + vet + test
 ```
 
-错误码由 [glitch](https://github.com/kalifun/glitch) 从 `errors/*.yaml` 生成：
+Error codes are generated by [glitch](https://github.com/kalifun/glitch) from `errors/*.yaml`:
 
 ```bash
 make generr
 ```
 
-请勿手改 `internal/gerrors/` 下的生成文件。
+Do not edit the generated files under `internal/gerrors/`.
+
+## Contributing
+
+Issues and pull requests are welcome.
 
 ## License
 
-[MIT](LICENSE)
+MIT. See [LICENSE](LICENSE).

@@ -59,7 +59,7 @@ client, err := navlink.New(navlink.Config{
 
 client.OnState(func(ctx context.Context, env navlink.Envelope, st *state.State) error {
 	if node, ok := env.Meta[vdaext.MetaReportedCurrentNodeID].(string); ok {
-		_ = node // 平台自己使用
+		_ = node // 调用方自己使用
 	}
 	return nil
 })

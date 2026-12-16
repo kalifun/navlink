@@ -1,5 +1,26 @@
 # Changelog
 
+## 0.9.5 — 2026-12-16
+
+Callers release a per-AGV inbound worker themselves. Each inbound payload is decoded once.
+
+### Added
+
+- `Client.Release(manufacturer, serial)` stops that vehicle's inbound worker and
+  drops queued state, visualization, factsheet, and a connection update that has
+  not been dispatched. It does not unsubscribe. The library does not call it.
+- `InboundReleaser` for transports that keep per-AGV workers. Others ignore `Release`.
+
+### Fixed
+
+- Inbound state, connection, visualization, and factsheet are unmarshaled once.
+  Header checks use the embedded `ProtocolHeader`.
+
+### Changed
+
+- Public README is English, with `README.zh.md`. Install, badges, and pkg.go.dev
+  match the other VDA libraries.
+
 ## 0.9.4 — 2026-09-09
 
 Connection storms coalesce to latest state per AGV; tighter viz droppable check.
@@ -42,8 +63,7 @@ Inbound boundary P0: typed worker never Subscribe; AutoTrack opt-in and async.
 - `invokeConnection` no longer calls `FleetSession.HandleConnection` on the
   inbound path. Opt-in AutoTrack runs on a dedicated worker so Subscribe cannot
   stall typed handlers.
-- README / handler godoc: ban Subscribe/Track/HTTP on the inbound path; point to
-  [docs/INBOUND_BOUNDARY.md](docs/INBOUND_BOUNDARY.md).
+- README / handler godoc: ban Subscribe/Track/HTTP on the inbound path.
 
 ### Migration
 

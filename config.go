@@ -16,8 +16,8 @@ type FleetOptions struct {
 	// SubscribeVisualization subscribes per-AGV visualization when tracked.
 	SubscribeVisualization bool
 	// AutoTrackFromConnection, when true, Track/Untrack from connection state on a
-	// dedicated worker (not the inbound typed path). Default false: prefer explicit
-	// Client.Track from the platform. See docs/INBOUND_BOUNDARY.md.
+	// dedicated worker (not the inbound typed path). Default false: call Client.Track
+	// when a vehicle should be subscribed.
 	AutoTrackFromConnection bool
 }
 
