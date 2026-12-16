@@ -50,27 +50,14 @@ func (c *Client) onRawMessage(ctx context.Context, rawTopic string, payload []by
 		env.Meta = Meta(meta)
 	}
 
-	header, herr := extractHeader(payload)
-	if herr == nil && header != nil {
-		env.Header = HeaderSummary{
-			HeaderID:     header.HeaderId,
-			Timestamp:    header.Timestamp,
-			Version:      header.Version,
-			Manufacturer: header.Manufacturer,
-			SerialNumber: header.SerialNumber,
-		}
-		if err := c.checkIdentity(env); err != nil {
-			c.reportDecode(ctx, env, err)
-			return nil
-		}
-		c.applyInboundPolicy(&env)
-	}
-
 	switch parsed.Channel {
 	case topic.ChannelState:
 		var msg state.State
 		if err := json.Unmarshal(payload, &msg); err != nil {
 			c.reportDecode(ctx, env, gerrors.NewDecodeFailedWithArgs(err.Error()))
+			return nil
+		}
+		if !c.bindHeader(ctx, &env, msg.ProtocolHeader) {
 			return nil
 		}
 		return c.finishHandler(env, c.invokeState(ctx, env, &msg))
@@ -80,11 +67,17 @@ func (c *Client) onRawMessage(ctx context.Context, rawTopic string, payload []by
 			c.reportDecode(ctx, env, gerrors.NewDecodeFailedWithArgs(err.Error()))
 			return nil
 		}
+		if !c.bindHeader(ctx, &env, msg.ProtocolHeader) {
+			return nil
+		}
 		return c.finishHandler(env, c.invokeConnection(ctx, env, &msg))
 	case topic.ChannelVisualization:
 		var msg visualization.Visualization
 		if err := json.Unmarshal(payload, &msg); err != nil {
 			c.reportDecode(ctx, env, gerrors.NewDecodeFailedWithArgs(err.Error()))
+			return nil
+		}
+		if !c.bindHeader(ctx, &env, msg.ProtocolHeader) {
 			return nil
 		}
 		return c.finishHandler(env, c.invokeVisualization(ctx, env, &msg))
@@ -94,10 +87,29 @@ func (c *Client) onRawMessage(ctx context.Context, rawTopic string, payload []by
 			c.reportDecode(ctx, env, gerrors.NewDecodeFailedWithArgs(err.Error()))
 			return nil
 		}
+		if !c.bindHeader(ctx, &env, msg.ProtocolHeader) {
+			return nil
+		}
 		return c.finishHandler(env, c.invokeFactsheet(ctx, env, &msg))
 	default:
 		return nil
 	}
+}
+
+func (c *Client) bindHeader(ctx context.Context, env *Envelope, h vda5050.ProtocolHeader) bool {
+	env.Header = HeaderSummary{
+		HeaderID:     h.HeaderId,
+		Timestamp:    h.Timestamp,
+		Version:      h.Version,
+		Manufacturer: h.Manufacturer,
+		SerialNumber: h.SerialNumber,
+	}
+	if err := c.checkIdentity(*env); err != nil {
+		c.reportDecode(ctx, *env, err)
+		return false
+	}
+	c.applyInboundPolicy(env)
+	return true
 }
 
 func (c *Client) finishHandler(env Envelope, err error) error {
@@ -232,12 +244,4 @@ func (c *Client) invokeFactsheet(ctx context.Context, env Envelope, msg *factshe
 		}
 	}
 	return nil
-}
-
-func extractHeader(payload []byte) (*vda5050.ProtocolHeader, error) {
-	var h vda5050.ProtocolHeader
-	if err := json.Unmarshal(payload, &h); err != nil {
-		return nil, err
-	}
-	return &h, nil
 }

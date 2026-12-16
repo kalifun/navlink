@@ -77,6 +77,8 @@ case navlink.PublishOutcomeUncertain:
 
 MQTT 入站投递（语义 B）：按 `(manufacturer, serial)` **分片有序**；`connection` 与自定义 `OnTopic` 各有独立队列，互不饿死车态。同车 connection 风暴在投递前 **合并为最新态**。`OnInboundDrop(topic, reason)`：`InboundDropped` 为真丢（visualization 满队列）；`InboundBackpressured` 为背压（将阻塞等待，未丢）。
 
+车下线后调用 `Client.Release(manufacturer, serial)` 停掉这辆车的入站 worker，并丢掉还排着的 state / visualization / factsheet，以及尚未投递的 connection。不退订。下一包会再开一个 worker。自定义 Transport 没有实现 `InboundReleaser` 时，这个调用什么也不做。
+
 `FleetSession` 是可选助手：默认 **不会**因 ONLINE 自动订 state。需要时显式 `Client.Track`，或 opt-in `FleetOptions.AutoTrackFromConnection`（Track 在独立 worker，不堵 typed 入站）。边界说明见 [docs/INBOUND_BOUNDARY.md](docs/INBOUND_BOUNDARY.md)。
 
 `Envelope.ReceivedAt` 是报文入队时刻（Paho 回调），`DispatchedAt` 是 worker 开始处理的时刻，`QueueWait()` 是队列等待。不要把 `ReceivedAt` 当成「MQTT 慢」。可选 `Config.SlowInbound` + `OnSlowInbound` 在队列等待或 handler 过长时告警。

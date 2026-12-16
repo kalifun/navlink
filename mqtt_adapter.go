@@ -55,3 +55,7 @@ func (t *mqttTransport) SetOnConnectionLost(fn func(error)) {
 func (t *mqttTransport) Connected() bool {
 	return t.inner.Connected()
 }
+
+func (t *mqttTransport) ReleaseInbound(manufacturer, serial string) {
+	t.inner.ReleaseInbound(manufacturer, serial)
+}

@@ -27,7 +27,7 @@ func (t *Transport) startDispatchLocked() {
 	t.connLatest = make(map[string]inbound)
 	t.connWake = make(chan struct{}, 1)
 	t.topicQ = make(chan inbound, qsize)
-	t.shards = make(map[string]chan inbound)
+	t.shards = make(map[string]*agvShard)
 
 	t.dispatchWG.Go(func() { t.runConnectionCoalesce(dispatchCtx) })
 	t.dispatchWG.Go(func() { t.runQueue(dispatchCtx, t.topicQ) })
@@ -110,35 +110,76 @@ func (t *Transport) enqueueConnection(key string, msg inbound) {
 	}
 }
 
-func (t *Transport) queueFor(topic string) chan inbound {
-	lane, key := classifyInbound(topic)
-	switch lane {
-	case laneConnection:
-		return nil // handled by enqueueConnection
-	case laneTopic:
-		t.mu.RLock()
-		ch := t.topicQ
-		t.mu.RUnlock()
-		return ch
-	default:
-		return t.agvQueue(key)
+// agvShard is one vehicle's ordered state/visualization/factsheet queue.
+// done is closed by ReleaseInbound; the data channel is left open so a
+// concurrent send cannot panic.
+type agvShard struct {
+	ch   chan inbound
+	done chan struct{}
+}
+
+// ReleaseInbound stops this vehicle's inbound worker and drops anything still
+// queued for it, including a connection update that has not been dispatched.
+// The next message starts a new worker. Unknown keys are a no-op.
+func (t *Transport) ReleaseInbound(manufacturer, serial string) {
+	key := manufacturer + "/" + serial
+	t.mu.Lock()
+	var sh *agvShard
+	if t.shards != nil {
+		sh = t.shards[key]
+		delete(t.shards, key)
+	}
+	if t.connLatest != nil {
+		delete(t.connLatest, key)
+	}
+	t.mu.Unlock()
+	if sh != nil {
+		close(sh.done)
 	}
 }
 
-func (t *Transport) agvQueue(key string) chan inbound {
+func (t *Transport) agvShard(key string) *agvShard {
 	t.mu.Lock()
 	defer t.mu.Unlock()
 	if t.shards == nil || t.dispatchCtx == nil {
 		return nil
 	}
-	if ch, ok := t.shards[key]; ok {
-		return ch
+	if sh, ok := t.shards[key]; ok {
+		return sh
 	}
-	ch := make(chan inbound, t.qsize)
-	t.shards[key] = ch
+	sh := &agvShard{
+		ch:   make(chan inbound, t.qsize),
+		done: make(chan struct{}),
+	}
+	t.shards[key] = sh
 	ctx := t.dispatchCtx
-	t.dispatchWG.Go(func() { t.runQueue(ctx, ch) })
-	return ch
+	t.dispatchWG.Go(func() { t.runShard(ctx, sh) })
+	return sh
+}
+
+// runShard delivers one AGV. A closed done wins over a queued payload so
+// ReleaseInbound drops what was still waiting.
+func (t *Transport) runShard(ctx context.Context, sh *agvShard) {
+	for {
+		select {
+		case <-ctx.Done():
+			return
+		case <-sh.done:
+			return
+		case msg, ok := <-sh.ch:
+			if !ok {
+				return
+			}
+			select {
+			case <-sh.done:
+				return
+			case <-ctx.Done():
+				return
+			default:
+				t.dispatchOne(ctx, msg)
+			}
+		}
+	}
 }
 
 func (t *Transport) enqueue(topic string, payload []byte, handler Handler) {
@@ -150,17 +191,57 @@ func (t *Transport) enqueue(topic string, payload []byte, handler Handler) {
 	}
 
 	lane, key := classifyInbound(topic)
-	if lane == laneConnection {
+	switch lane {
+	case laneConnection:
 		t.enqueueConnection(key, msg)
+	case laneAGV:
+		t.enqueueAGV(key, msg, droppableTopic(topic))
+	default:
+		t.enqueueTopic(msg)
+	}
+}
+
+func (t *Transport) enqueueAGV(key string, msg inbound, droppable bool) {
+	sh := t.agvShard(key)
+	if sh == nil {
 		return
+	}
+	select {
+	case sh.ch <- msg:
+		return
+	case <-sh.done:
+		return
+	default:
 	}
 
 	t.mu.RLock()
 	drop := t.cfg.OnInboundDrop
-	done := ctxDone(t.dispatchCtx)
+	stop := ctxDone(t.dispatchCtx)
 	t.mu.RUnlock()
 
-	ch := t.queueFor(topic)
+	reason := DropBackpressured
+	if droppable {
+		reason = DropDiscarded
+	}
+	if drop != nil {
+		drop(msg.topic, reason)
+	}
+	if reason == DropDiscarded {
+		return
+	}
+	select {
+	case sh.ch <- msg:
+	case <-sh.done:
+	case <-stop:
+	}
+}
+
+func (t *Transport) enqueueTopic(msg inbound) {
+	t.mu.RLock()
+	ch := t.topicQ
+	drop := t.cfg.OnInboundDrop
+	stop := ctxDone(t.dispatchCtx)
+	t.mu.RUnlock()
 	if ch == nil {
 		return
 	}
@@ -169,20 +250,12 @@ func (t *Transport) enqueue(topic string, payload []byte, handler Handler) {
 		return
 	default:
 	}
-
-	reason := DropBackpressured
-	if droppableTopic(topic) {
-		reason = DropDiscarded
-	}
 	if drop != nil {
-		drop(topic, reason)
-	}
-	if reason == DropDiscarded {
-		return
+		drop(msg.topic, DropBackpressured)
 	}
 	select {
 	case ch <- msg:
-	case <-done:
+	case <-stop:
 	}
 }
 

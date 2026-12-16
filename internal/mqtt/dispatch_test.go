@@ -414,3 +414,117 @@ func TestConnectionCoalesceKeepsDistinctAGVs(t *testing.T) {
 		t.Fatalf("got=%v", got)
 	}
 }
+
+func TestReleaseDropsQueuedStateAndAllowsNext(t *testing.T) {
+	var tr *Transport
+	tr = startTestDispatch(t, Config{
+		InboundQueueSize: 1,
+		OnInboundDrop: func(topic string, reason DropReason) {
+			if reason == DropBackpressured {
+				tr.ReleaseInbound("M", "S1")
+			}
+		},
+	})
+
+	block := make(chan struct{})
+	started := make(chan struct{})
+	var once sync.Once
+	var mu sync.Mutex
+	var got []string
+	handler := func(ctx context.Context, topic string, payload []byte, receivedAt time.Time) error {
+		mu.Lock()
+		got = append(got, string(payload))
+		mu.Unlock()
+		once.Do(func() { close(started) })
+		<-block
+		return nil
+	}
+
+	tr.enqueue("uagv/v2/M/S1/state", []byte(`1`), handler)
+	select {
+	case <-started:
+	case <-time.After(2 * time.Second):
+		t.Fatal("handler did not start")
+	}
+	tr.enqueue("uagv/v2/M/S1/state", []byte(`2`), handler)
+
+	unblocked := make(chan struct{})
+	go func() {
+		tr.enqueue("uagv/v2/M/S1/state", []byte(`3`), handler)
+		close(unblocked)
+	}()
+	select {
+	case <-unblocked:
+	case <-time.After(2 * time.Second):
+		t.Fatal("release did not unblock enqueue")
+	}
+	close(block)
+
+	next := make(chan struct{})
+	tr.enqueue("uagv/v2/M/S1/state", []byte(`4`), func(ctx context.Context, topic string, payload []byte, receivedAt time.Time) error {
+		mu.Lock()
+		got = append(got, string(payload))
+		mu.Unlock()
+		close(next)
+		return nil
+	})
+	select {
+	case <-next:
+	case <-time.After(2 * time.Second):
+		t.Fatal("message after release was not delivered")
+	}
+	mu.Lock()
+	defer mu.Unlock()
+	if len(got) != 2 || got[0] != "1" || got[1] != "4" {
+		t.Fatalf("got=%v", got)
+	}
+}
+
+func TestReleaseDropsPendingConnection(t *testing.T) {
+	tr := startTestDispatch(t, Config{InboundQueueSize: 4})
+
+	block := make(chan struct{})
+	started := make(chan struct{})
+	var mu sync.Mutex
+	var got []string
+	handler := func(ctx context.Context, topic string, payload []byte, receivedAt time.Time) error {
+		mu.Lock()
+		got = append(got, string(payload))
+		n := len(got)
+		mu.Unlock()
+		if n == 1 {
+			close(started)
+			<-block
+		}
+		return nil
+	}
+
+	tr.enqueue("uagv/v2/M/S2/connection", []byte(`s2`), handler)
+	select {
+	case <-started:
+	case <-time.After(2 * time.Second):
+		t.Fatal("connection handler did not start")
+	}
+	tr.enqueue("uagv/v2/M/S1/connection", []byte(`s1`), handler)
+	tr.ReleaseInbound("M", "S1")
+	close(block)
+
+	deadline := time.After(200 * time.Millisecond)
+	for {
+		mu.Lock()
+		n := len(got)
+		snapshot := append([]string(nil), got...)
+		mu.Unlock()
+		if n > 1 {
+			t.Fatalf("pending connection delivered after release: %v", snapshot)
+		}
+		select {
+		case <-deadline:
+			if n != 1 || snapshot[0] != "s2" {
+				t.Fatalf("got=%v", snapshot)
+			}
+			return
+		case <-time.After(5 * time.Millisecond):
+		}
+	}
+}

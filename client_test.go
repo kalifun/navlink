@@ -14,6 +14,44 @@ import (
 	"github.com/kalifun/navlink/topic"
 )
 
+func TestClientReleaseForwards(t *testing.T) {
+	rt := &releaseTransport{}
+	client, err := navlink.New(navlink.Config{
+		Interface: "uagv",
+		Version:   "v2",
+		Transport: rt,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	client.Release("M", "S1")
+	if rt.mfr != "M" || rt.sn != "S1" {
+		t.Fatalf("forwarded (%q, %q)", rt.mfr, rt.sn)
+	}
+
+	mem := &memoryTransport{}
+	plain, err := navlink.New(navlink.Config{
+		Interface: "uagv",
+		Version:   "v2",
+		Transport: mem,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	plain.Release("M", "S1")
+}
+
+type releaseTransport struct {
+	failTransport
+	mfr string
+	sn  string
+}
+
+func (t *releaseTransport) ReleaseInbound(manufacturer, serial string) {
+	t.mfr = manufacturer
+	t.sn = serial
+}
+
 func TestClientOnStateTyped(t *testing.T) {
 	mem := &memoryTransport{}
 	client, err := navlink.New(navlink.Config{

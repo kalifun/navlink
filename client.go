@@ -237,6 +237,17 @@ func (c *Client) Track(ctx context.Context, manufacturer, serial string) error {
 	return c.fleet.Track(ctx, session.AGV{Manufacturer: manufacturer, SerialNumber: serial})
 }
 
+// Release stops the per-AGV inbound worker for this vehicle and drops state,
+// visualization, and factsheet still queued for it, plus a connection update
+// that has not been dispatched yet. It does not unsubscribe.
+// The next message for this vehicle starts a new worker.
+// Unknown vehicles, and transports that do not keep per-AGV workers, are a no-op.
+func (c *Client) Release(manufacturer, serial string) {
+	if r, ok := c.transport.(InboundReleaser); ok {
+		r.ReleaseInbound(manufacturer, serial)
+	}
+}
+
 // Untrack stops per-AGV subscriptions. Requires Fleet.
 func (c *Client) Untrack(ctx context.Context, manufacturer, serial string) error {
 	if c.fleet == nil {

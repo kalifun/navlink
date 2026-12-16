@@ -73,7 +73,7 @@ type Transport struct {
 	connLatest     map[string]inbound
 	connWake       chan struct{}
 	topicQ         chan inbound
-	shards         map[string]chan inbound
+	shards         map[string]*agvShard
 	dispatchCtx    context.Context
 	dispatchCancel context.CancelFunc
 	dispatchWG     sync.WaitGroup

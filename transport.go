@@ -38,3 +38,9 @@ type ConnectionStatus interface {
 type ConnectionLostAware interface {
 	SetOnConnectionLost(fn func(error))
 }
+
+// InboundReleaser drops the per-AGV inbound worker for one vehicle.
+// The built-in MQTT transport implements this. Other transports can ignore it.
+type InboundReleaser interface {
+	ReleaseInbound(manufacturer, serial string)
+}
